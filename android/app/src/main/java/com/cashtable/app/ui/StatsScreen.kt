@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,8 +25,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -60,14 +62,14 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 
-/** 统计页：月份切换 + 收支合计 + 分类支出排行（本地聚合当月账单）。 */
+/** 统计页：月份切换 + 收支合计 + 分类支出/收入排行（本地聚合当月账单）。 */
 @Composable
 fun StatsScreen(vm: AppViewModel) {
     var month by remember { mutableStateOf(YearMonth.now()) }
     var transactions by remember { mutableStateOf<List<TransactionDto>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
-
+    var showIncome by remember { mutableStateOf(false) }
     val monthStr = remember(month) { "%d-%02d".format(month.year, month.monthValue) }
 
     LaunchedEffect(monthStr, vm.transactionsVersion, vm.serverUrl) {
@@ -78,12 +80,18 @@ fun StatsScreen(vm: AppViewModel) {
 
     val income = transactions.filter { it.amount > 0 }.sumOf { it.amount }
     val expense = transactions.filter { it.amount < 0 }.sumOf { -it.amount }
-    val expenseByCategory = transactions
-        .filter { it.amount < 0 }
+    val rankByCategory = transactions
+        .filter { if (showIncome) it.amount > 0 else it.amount < 0 }
         .groupBy { it.category_id }
-        .map { (catId, list) -> Triple(catId, catName(vm, list.first()), list.sumOf { -it.amount }) }
+        .map { (catId, list) ->
+            Triple(
+                catId,
+                catName(vm, list.first()),
+                list.sumOf { if (showIncome) it.amount else -it.amount },
+            )
+        }
         .sortedByDescending { it.third }
-    val maxExpense = expenseByCategory.firstOrNull()?.third ?: 0.0
+    val maxRank = rankByCategory.firstOrNull()?.third ?: 0.0
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -130,17 +138,55 @@ fun StatsScreen(vm: AppViewModel) {
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("结余", style = MaterialTheme.typography.bodySmall, color = TextGray)
-                    Text(Formatters.money(income - expense), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        Formatters.money(income - expense),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
             }
         }
 
         Spacer(Modifier.height(12.dp))
-        Text(
-            text = "分类支出排行",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (showIncome) "分类收入排行" else "分类支出排行",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val expenseActive = !showIncome
+                Text(
+                    text = "支出",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (expenseActive) MaterialTheme.colorScheme.onPrimary else TextGray,
+                    modifier = Modifier
+                        .background(
+                            if (expenseActive) PrimaryGreen else MaterialTheme.colorScheme.surfaceVariant,
+                            RoundedCornerShape(12.dp),
+                        )
+                        .clickable { showIncome = false }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+                Text(
+                    text = "收入",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (showIncome) MaterialTheme.colorScheme.onPrimary else TextGray,
+                    modifier = Modifier
+                        .background(
+                            if (showIncome) IncomeGreen else MaterialTheme.colorScheme.surfaceVariant,
+                            RoundedCornerShape(12.dp),
+                        )
+                        .clickable { showIncome = true }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
         Spacer(Modifier.height(8.dp))
 
         Box(Modifier.weight(1f)) {
@@ -148,17 +194,20 @@ fun StatsScreen(vm: AppViewModel) {
                 loading && transactions.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
-                expenseByCategory.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("本月暂无支出数据", color = TextGray)
+                rankByCategory.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(if (showIncome) "本月暂无收入数据" else "本月暂无支出数据", color = TextGray)
                 }
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = 12.dp, end = 12.dp, bottom = 24.dp, top = 4.dp,
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        bottom = 24.dp,
+                        top = 4.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(expenseByCategory) { (catId, name, total) ->
+                    items(rankByCategory) { (catId, name, total) ->
                         val iconCat = displayCategory(
                             catId?.let { id -> vm.categories.firstOrNull { it.id == id } },
                             vm.categories,
@@ -166,8 +215,9 @@ fun StatsScreen(vm: AppViewModel) {
                         RankRow(
                             name = name,
                             total = total,
-                            ratio = (if (maxExpense > 0) total / maxExpense else 0.0).toFloat(),
+                            ratio = (if (maxRank > 0) total / maxRank else 0.0).toFloat(),
                             iconCat = iconCat,
+                            barColor = if (showIncome) IncomeGreen else PrimaryGreen,
                         )
                     }
                 }
@@ -175,7 +225,6 @@ fun StatsScreen(vm: AppViewModel) {
         }
     }
 
-    // 导出账单（日期区间 → CSV，分享/保存）
     if (showExport) {
         ExportDialog(vm = vm, onDismiss = { showExport = false })
     }
@@ -189,11 +238,10 @@ private fun ExportDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var start by remember { mutableStateOf(LocalDate.now().minusMonths(1).withDayOfMonth(1)) }
     var end by remember { mutableStateOf(LocalDate.now()) }
-    var pickTarget by remember { mutableStateOf(0) } // 1=开始日期 2=结束日期
+    var pickTarget by remember { mutableStateOf(0) }
     var exporting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    // 日期选择器（每次打开一个）
     if (pickTarget != 0) {
         val state = rememberDatePickerState(
             initialSelectedDateMillis = (if (pickTarget == 1) start else end)
@@ -272,9 +320,7 @@ private fun ExportDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                                 val dir = File(context.filesDir, "export").apply { mkdirs() }
                                 val file = File(dir, "transactions_${start}_to_${end}.csv")
                                 file.writeText(csv)
-                                val uri = FileProvider.getUriForFile(
-                                    context, "${context.packageName}.fileprovider", file,
-                                )
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/csv"
                                     putExtra(Intent.EXTRA_STREAM, uri)
@@ -300,7 +346,13 @@ private fun catName(vm: AppViewModel, tx: TransactionDto): String {
 }
 
 @Composable
-private fun RankRow(name: String, total: Double, ratio: Float, iconCat: CategoryDto?) {
+private fun RankRow(
+    name: String,
+    total: Double,
+    ratio: Float,
+    iconCat: CategoryDto?,
+    barColor: Color = PrimaryGreen,
+) {
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CategoryIcon(category = iconCat, size = 34.dp, iconSize = 18.dp)
@@ -327,7 +379,7 @@ private fun RankRow(name: String, total: Double, ratio: Float, iconCat: Category
                 modifier = Modifier
                     .fillMaxWidth(ratio.coerceIn(0.05f, 1f))
                     .height(6.dp)
-                    .background(PrimaryGreen.copy(alpha = 0.7f), RoundedCornerShape(3.dp)),
+                    .background(barColor.copy(alpha = 0.7f), RoundedCornerShape(3.dp)),
             )
         }
         Spacer(Modifier.height(10.dp))
